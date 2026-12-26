@@ -44,12 +44,17 @@ case "$ARCH_RAW" in
   *) die "Unsupported architecture: $ARCH_RAW" ;;
 esac
 log "Detected architecture: $ARCH_RAW -> $ARCH"
+MIN_FREE_GB="${MIN_FREE_GB:-8}"
+FREE_GB="$(df -BG --output=avail / | tail -1 | tr -dc '0-9')"
+if (( FREE_GB < MIN_FREE_GB )); then
+  die "Only ${FREE_GB}G free on /; need >= ${MIN_FREE_GB}G (K3s, images, Trivy DB). Grow the disk or set MIN_FREE_GB to override."
+fi
 sudo -v   # prompt for sudo password once
 
 # ---- 1. Swap (low-RAM VM) ---------------------------------------------------
-log "Configuring ${SWAP_SIZE_GB}G swap"
-if swapon --show | grep -q '/swapfile'; then
-  echo "swap already active"
+log "Configuring swap"
+if [[ -n "$(swapon --show --noheadings)" ]]; then
+  echo "swap already active, skipping:"; swapon --show
 else
   sudo fallocate -l "${SWAP_SIZE_GB}G" /swapfile
   sudo chmod 600 /swapfile
