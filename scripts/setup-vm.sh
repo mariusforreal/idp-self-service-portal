@@ -109,7 +109,11 @@ sudo chown "$USER":"$USER" "$HOME/.kube/config"
 chmod 600 "$HOME/.kube/config"
 export KUBECONFIG="$HOME/.kube/config"
 
-log "Waiting for node Ready"
+log "Waiting for node to register and become Ready"
+for _ in $(seq 1 60); do
+  [[ -n "$(kubectl get nodes --no-headers 2>/dev/null)" ]] && break
+  sleep 5
+done
 kubectl wait --for=condition=Ready node --all --timeout=300s
 
 
