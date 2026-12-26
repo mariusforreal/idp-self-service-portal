@@ -17,6 +17,7 @@
 # Idempotent: safe to re-run.
 # =============================================================================
 set -Eeuo pipefail
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
 
 # ---- Tunables ---------------------------------------------------------------
 GH_REPO="${GH_REPO:-mariusforreal/idp-self-service-portal}"
@@ -156,7 +157,7 @@ else
     TARBALL="actions-runner-linux-${RUNNER_ARCH}-${RVER}.tar.gz"
     curl -fsSLO "https://github.com/actions/runner/releases/download/v${RVER}/${TARBALL}"
     tar xzf "$TARBALL" && rm -f "$TARBALL"
-    sudo ./bin/installdependencies.sh
+    sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a ./bin/installdependencies.sh </dev/null
     ./config.sh --unattended --replace \
       --url "https://github.com/${GH_REPO}" \
       --token "$RUNNER_TOKEN" \
