@@ -245,6 +245,7 @@ jobs:
     permissions:
       contents: read
       packages: read   # lets GITHUB_TOKEN back the short-lived preview pull secret
+      pull-requests: write   # preview-details comment
     env:
       PR: ${{ github.event.pull_request.number }}
       APP: ${{ needs.detect.outputs.app }}
@@ -331,6 +332,45 @@ jobs:
       - name: Diagnostics on failure
         if: failure()
         run: kubectl -n "pr-$PR" get pods,events 2>&1 | tail -40 || true
+      - name: Comment preview details on the PR
+        if: always()
+        continue-on-error: true   # a comment failure must never fail the pipeline
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          IMAGE: ${{ needs.build-scan-push.outputs.image }}
+          TAG: ${{ needs.build-scan-push.outputs.tag }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          URL="${PREVIEW_URL:-not available}"
+          ZAP="not run"
+          if [ -f zap/zap-report.json ]; then
+            ZAP="$(jq -r '[.site[].alerts[]] | "\(length) alerts, \([.[] | select((.riskcode|tonumber)>=3)] | length) high"' zap/zap-report.json)"
+          fi
+          BODY="$(cat <<EOF
+          <!-- idp-preview-bot -->
+          ### Preview environment: $JOB_STATUS
+
+          | | |
+          |---|---|
+          | Preview URL | $URL |
+          | Namespace | pr-$PR |
+          | Image | $IMAGE:$TAG |
+          | Trivy image scan | passed (no fixable CRITICAL/HIGH) |
+          | OWASP ZAP baseline | $ZAP |
+          | Pipeline run | $RUN_URL |
+
+          Preview URLs resolve on the VM network. The ZAP report is attached to the run as an artifact for 14 days.
+          EOF
+          )"
+          BODY="$(printf '%s\n' "$BODY" | sed 's/^          //')"
+          ID="$(gh api "repos/$GH_REPO/issues/$PR/comments" --paginate -q '.[] | select(.body | contains("idp-preview-bot")) | .id' | head -1)"
+          if [ -n "$ID" ]; then
+            gh api -X PATCH "repos/$GH_REPO/issues/comments/$ID" -f body="$BODY" >/dev/null
+          else
+            gh api "repos/$GH_REPO/issues/$PR/comments" -f body="$BODY" >/dev/null
+          fi
       - name: Remove leftover scanner containers
         if: always()
         run: docker ps -aq --filter "label=idp-ci=$GITHUB_RUN_ID" | xargs -r docker rm -f

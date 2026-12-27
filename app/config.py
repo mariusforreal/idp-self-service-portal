@@ -22,13 +22,22 @@ class Settings:
         return not self.github_token
 
 
+def _env(name: str, default: str) -> str:
+    """Env var with a default that also applies when the variable is set but empty.
+
+    CI and Kubernetes often export unset repo variables as empty strings, which
+    os.environ.get(name, default) would return instead of the default.
+    """
+    return os.environ.get(name) or default
+
+
 def load_settings() -> Settings:
     return Settings(
         github_token=os.environ.get("GITHUB_TOKEN", ""),
-        gitops_repo=os.environ.get("GITOPS_REPO", "mariusforreal/idp-self-service-portal"),
-        base_branch=os.environ.get("GITOPS_BASE_BRANCH", "main"),
-        preview_domain=os.environ.get("PREVIEW_DOMAIN", "192-168-134-11.nip.io"),
-        preview_port=os.environ.get("PREVIEW_PORT", "31886"),
-        blueprint_dir=Path(os.environ.get("BLUEPRINT_DIR", str(ROOT / "templates"))),
-        apps_path=os.environ.get("APPS_PATH", "apps"),
+        gitops_repo=_env("GITOPS_REPO", "mariusforreal/idp-self-service-portal"),
+        base_branch=_env("GITOPS_BASE_BRANCH", "main"),
+        preview_domain=_env("PREVIEW_DOMAIN", "192-168-134-11.nip.io"),
+        preview_port=_env("PREVIEW_PORT", "31886"),
+        blueprint_dir=Path(_env("BLUEPRINT_DIR", str(ROOT / "templates"))),
+        apps_path=_env("APPS_PATH", "apps"),
     )
