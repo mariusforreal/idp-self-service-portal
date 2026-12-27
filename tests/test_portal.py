@@ -79,10 +79,21 @@ def test_scaffold_endpoint_dry_run():
     assert "Dry run" in r.text and "apps/orders-svc/values.yaml" in r.text
 
 
+def test_empty_env_vars_fall_back_to_defaults(monkeypatch):
+    """CI exports unset repo variables as empty strings; defaults must still apply."""
+    monkeypatch.setenv("PREVIEW_DOMAIN", "")
+    monkeypatch.setenv("PREVIEW_PORT", "")
+    s = load_settings()
+    assert s.preview_domain == "192-168-134-11.nip.io"
+    assert s.preview_port == "31886"
+
+
 def test_result_page_shows_verification_links(monkeypatch):
     """With a token the result page links to the checks, preview URL and image."""
     from app.services.github_pr import PullRequestResult
 
+    monkeypatch.delenv("PREVIEW_DOMAIN", raising=False)
+    monkeypatch.delenv("PREVIEW_PORT", raising=False)
     monkeypatch.setenv("GITHUB_TOKEN", "test-token")
     monkeypatch.setattr(
         "app.main.open_pull_request",
