@@ -1,5 +1,109 @@
 # IDP Self-Service Portal
 
-Internal Developer Platform (FastAPI + HTMX/Tailwind) running on K3s with ArgoCD and Kyverno.
+A single-VM Internal Developer Platform: developers pick a **Golden Path** blueprint in a
+FastAPI + HTMX/Tailwind portal, and the platform opens a **Pull Request** with hardened
+Kubernetes manifests. Every PR gets an **ephemeral preview** on K3s, is scanned (secrets,
+IaC, image, DAST), and policy is enforced at admission by **Kyverno**.
 
-> Work in progress. The full README is generated in Phase 4.
+## Architecture
+
+```mermaid
+flowchart LR
+  Dev([Developer]) -->|1. pick blueprint| Portal[FastAPI + HTMX Portal]
+  Portal -->|2. branch + commit + PR via PyGithub| GH[(GitHub repo)]
+  GH -->|3. pull_request| CI[Self-hosted runner]
+  subgraph Pipeline[devsecops-pipeline.yml]
+    direction TB
+    S1[gitleaks] --> S3[build image]
+    S2[trivy config + checkov] --> S3
+    S3 --> S4[trivy image: fail CRITICAL/HIGH]
+    S4 --> S5[push to GHCR]
+    S5 --> S6[OWASP ZAP baseline]
+  end
+  CI --> Pipeline
+  GH -->|4. PR generator polls| Argo[ArgoCD ApplicationSet]
+  Argo -->|5. sync pr-N| K3s
+  subgraph K3s[K3s cluster]
+    Kyv{{Kyverno admission policies}} --> NS[namespace pr-N]
+  end
+  S6 -->|DAST target| NS
+  GH -.->|PR closed: app pruned, ns deleted| Argo
+```
+
+| Layer | Choice |
+|---|---|
+| Portal | FastAPI, Jinja2, HTMX (vendored), Tailwind (precompiled), strict CSP |
+| Scaffolding | Helm blueprint in `templates/`, rendered by `app/services/scaffold.py` |
+| Policy | Kyverno v1.20 `ValidatingPolicy` (CEL) in `policies/` |
+| Previews | ArgoCD `ApplicationSet` PR generator in `gitops/` |
+| CI/CD | `.github/workflows/devsecops-pipeline.yml` on `[self-hosted, linux]` |
+
+## Repository layout
+
+```
+app/        FastAPI portal (routers, services, templates, static)
+templates/  Golden Path blueprints (Helm charts)
+policies/   Kyverno policies: non-root, read-only rootfs, limits, no :latest
+gitops/     ArgoCD ApplicationSet (PR previews) + AppProject
+scripts/    setup-vm.sh (K3s, ArgoCD, Kyverno, runner)
+tests/      pytest suite
+```
+
+## Setup
+
+1. **Bootstrap the VM** (Ubuntu, arm64 or amd64, 8 GB RAM, 40 GB disk recommended):
+   ```bash
+   export GH_REPO=<owner>/idp-self-service-portal
+   export RUNNER_TOKEN=<token from Settings > Actions > Runners > New>
+   ./scripts/setup-vm.sh
+   ```
+   Check the clock is synced (`timedatectl`); a skewed clock stops the runner authenticating.
+2. **Apply the policies** (scoped to namespaces labelled `idp/managed=true`):
+   ```bash
+   kubectl apply -f policies/
+   ```
+3. **Give ArgoCD read access to PRs**, then apply the previews:
+   ```bash
+   kubectl -n argocd create secret generic github-token --from-literal=token=<fine-grained PAT>
+   kubectl apply -f gitops/applicationset-previews.yaml
+   ```
+4. **Make the image pullable.** After the first pipeline run, set the GHCR package
+   `idp-portal` to public, or create an image pull secret in each preview namespace.
+5. **Run the portal locally** (dry-run unless `GITHUB_TOKEN` is set):
+   ```bash
+   python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+   .venv/bin/uvicorn app.main:app --port 8080
+   ```
+
+## GitHub configuration
+
+| Kind | Name | Value / purpose |
+|---|---|---|
+| Variable | `PREVIEW_DOMAIN` | `<VM-IP>.nip.io`, for example `192.168.134.11.nip.io` |
+| Variable | `PREVIEW_PORT` | Traefik NodePort for 80, from `kubectl -n kube-system get svc traefik` (here `31886`) |
+| Secret (portal runtime) | `GITHUB_TOKEN` env var | Fine-grained PAT: Contents + Pull requests write on this repo only |
+| Secret (cluster) | `github-token` in ns `argocd` | Fine-grained PAT, Pull requests read |
+| Built-in | `GITHUB_TOKEN` | Used by the workflow to push to GHCR (`packages: write`) |
+
+Branch protection on `main`: require PR, require the **`gate`** status check, no force pushes.
+Settings > Actions > General: require approval for outside collaborators.
+
+## Policies
+
+| Policy | Blocks |
+|---|---|
+| `require-run-as-non-root` | root users and missing `runAsNonRoot` |
+| `require-readonly-rootfs` | writable root filesystem |
+| `require-resource-limits` | missing CPU/memory requests or limits |
+| `disallow-latest-tag` | `:latest` and untagged images |
+
+Kyverno 1.20 no longer accepts the legacy `ClusterPolicy` kind, so these use `ValidatingPolicy`.
+
+## Known limitations
+
+- Single node, no HA. This is a demo-grade platform, not a production one.
+- Preview URLs use a NodePort (`:31886`) because ServiceLB is disabled; traffic is HTTP.
+- Database secrets are never committed; create `<app>-db` per namespace out of band.
+- Never run a public repo with a self-hosted runner without the fork-PR guards in the workflow.
+
+See [THREAT_MODEL.md](THREAT_MODEL.md) for the STRIDE analysis.
