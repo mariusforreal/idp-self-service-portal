@@ -1,0 +1,2 @@
+# Application source lives next to the chart in generated apps; it is not chart content.
+src/

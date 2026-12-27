@@ -52,6 +52,26 @@ def test_render_generates_compliant_values():
     assert yaml.safe_load(files["apps/payments-api/Chart.yaml"])["name"] == "payments-api"
 
 
+def test_render_includes_buildable_app_source():
+    files = scaffold.render(load_settings(), "payments-api", "dev", "python-postgres")
+    for path in (
+        "apps/payments-api/src/Dockerfile",
+        "apps/payments-api/src/app/main.py",
+        "apps/payments-api/src/requirements.txt",
+        "apps/payments-api/src/tests/test_app.py",
+        "apps/payments-api/.helmignore",
+    ):
+        assert path in files, path
+    assert not any(
+        "__pycache__" in p or ".pytest_cache" in p or p.endswith(".pyc") for p in files
+    )
+    values = yaml.safe_load(files["apps/payments-api/values.yaml"])
+    assert values["image"]["repository"] == "ghcr.io/mariusforreal/payments-api"
+    assert values["image"]["tag"] != "latest"
+    dockerfile = files["apps/payments-api/src/Dockerfile"]
+    assert "USER 10001" in dockerfile
+
+
 def test_scaffold_endpoint_dry_run():
     r = client.post("/scaffold", data={"name": "orders-svc", "environment": "dev",
                                        "blueprint": "python-postgres"})

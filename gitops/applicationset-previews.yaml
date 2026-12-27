@@ -15,6 +15,26 @@ spec:
           repo: idp-self-service-portal
           tokenRef: {secretName: github-token, key: token}
         requeueAfterSeconds: 60      # poll; every open PR gets a preview
+  # Portal-scaffolded PRs (branch scaffold/<app>) deploy the generated app from
+  # apps/<app> with its own CI-built image; every other PR deploys the portal itself.
+  # Applied as a patch over the base template below (Go template, sprig functions).
+  templatePatch: |
+    metadata:
+      labels:
+        idp/kind: {{ if hasPrefix "scaffold/" .branch }}app{{ else }}portal{{ end }}
+    {{- if hasPrefix "scaffold/" .branch }}
+    spec:
+      source:
+        path: apps/{{ trimPrefix "scaffold/" .branch }}
+        helm:
+          valuesObject:
+            app: {name: "{{ trimPrefix "scaffold/" .branch }}", environment: preview, port: 8080}
+            image:
+              repository: ghcr.io/mariusforreal/{{ trimPrefix "scaffold/" .branch }}
+              tag: "{{ .head_short_sha_7 }}"
+            imagePullSecrets: [{name: ghcr-pull}]   # created per preview by the pipeline
+            postgres: {enabled: false}
+    {{- end }}
   template:
     metadata:
       name: "pr-{{.number}}"

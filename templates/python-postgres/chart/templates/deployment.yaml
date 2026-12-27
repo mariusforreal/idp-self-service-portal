@@ -30,6 +30,8 @@ spec:
           ports:
             - {name: http, containerPort: {{ .Values.app.port }}}
           env:
+            - {name: APP_NAME, value: {{ .Values.app.name | quote }}}
+            - {name: APP_ENV, value: {{ .Values.app.environment | quote }}}
             {{- if .Values.postgres.enabled }}
             - name: DB_HOST
               value: {{ .Values.app.name }}-postgres
