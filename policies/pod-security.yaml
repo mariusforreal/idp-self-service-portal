@@ -1,0 +1,71 @@
+# Kyverno v1.20+ CEL policies (policies.kyverno.io/v1). The legacy
+# kyverno.io/v1 ClusterPolicy kind is no longer accepted by Kyverno v1.20.
+# Scope: only namespaces labelled idp/managed=true (preview + app namespaces).
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-run-as-non-root
+  annotations:
+    policies.kyverno.io/title: Block root containers
+    policies.kyverno.io/severity: high
+spec:
+  validationActions: [Deny]
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: {idp/managed: "true"}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  variables:
+    - name: allContainers
+      expression: >-
+        object.spec.containers +
+        (has(object.spec.initContainers) ? object.spec.initContainers : [])
+    - name: podNonRoot
+      expression: >-
+        has(object.spec.securityContext) &&
+        has(object.spec.securityContext.runAsNonRoot) &&
+        object.spec.securityContext.runAsNonRoot == true
+  validations:
+    - expression: >-
+        variables.allContainers.all(c,
+          (has(c.securityContext) && has(c.securityContext.runAsNonRoot)
+            ? c.securityContext.runAsNonRoot == true
+            : variables.podNonRoot))
+      message: "Containers must run as non-root: set runAsNonRoot=true (pod or container level)."
+    - expression: >-
+        variables.allContainers.all(c,
+          !(has(c.securityContext) && has(c.securityContext.runAsUser)) ||
+          c.securityContext.runAsUser > 0)
+      message: "runAsUser must not be 0 (root)."
+    - expression: >-
+        !(has(object.spec.securityContext) && has(object.spec.securityContext.runAsUser)) ||
+        object.spec.securityContext.runAsUser > 0
+      message: "Pod-level runAsUser must not be 0 (root)."
+---
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-readonly-rootfs
+  annotations:
+    policies.kyverno.io/title: Read-only root filesystem
+    policies.kyverno.io/severity: medium
+spec:
+  validationActions: [Deny]
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: {idp/managed: "true"}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: >-
+        (object.spec.containers +
+         (has(object.spec.initContainers) ? object.spec.initContainers : [])).all(c,
+          has(c.securityContext) && has(c.securityContext.readOnlyRootFilesystem) &&
+          c.securityContext.readOnlyRootFilesystem == true)
+      message: "Containers must set securityContext.readOnlyRootFilesystem=true."

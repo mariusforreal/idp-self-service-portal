@@ -1,0 +1,61 @@
+# Ephemeral PR previews: one namespace `pr-<number>` per open PR, pruned on close.
+# Requires Secret `github-token` (key: token) in ns argocd with repo read access.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: pr-previews
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - pullRequest:
+        github:
+          owner: mariusforreal
+          repo: idp-self-service-portal
+          tokenRef: {secretName: github-token, key: token}
+          labels: [preview]          # only PRs labelled "preview"
+        requeueAfterSeconds: 60
+  template:
+    metadata:
+      name: "pr-{{.number}}"
+      labels: {idp/preview: "true"}
+    spec:
+      project: previews
+      source:
+        repoURL: https://github.com/mariusforreal/idp-self-service-portal.git
+        targetRevision: "{{.head_sha}}"
+        path: apps/{{ .branch | trimPrefix "scaffold/" }}
+        helm:
+          valuesObject:
+            ingress:
+              host: "pr-{{.number}}.192.168.134.11.nip.io"
+            postgres:
+              secretName: preview-db
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "pr-{{.number}}"
+      syncPolicy:
+        automated: {prune: true, selfHeal: true}   # PR closed => app deleted => ns pruned
+        syncOptions:
+          - CreateNamespace=true
+          - PruneLast=true
+        managedNamespaceMetadata:
+          labels: {idp/managed: "true", idp/preview: "true"}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: previews
+  namespace: argocd
+spec:
+  description: Ephemeral PR preview environments
+  sourceRepos: ["https://github.com/mariusforreal/idp-self-service-portal.git"]
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: "pr-*"}
+  clusterResourceWhitelist:
+    - {group: "", kind: Namespace}
+  namespaceResourceWhitelist:
+    - {group: "", kind: "*"}
+    - {group: apps, kind: "*"}
+    - {group: networking.k8s.io, kind: "*"}

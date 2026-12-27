@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en" class="h-full bg-slate-950">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"includeIndicatorStyles":false}'>
+  <title>IDP Self-Service Portal</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/htmx.min.js" defer></script>
+</head>
+<body class="min-h-full text-slate-200 antialiased">
+  <header class="border-b border-slate-800">
+    <div class="mx-auto max-w-4xl px-6 py-5 flex items-center justify-between">
+      <h1 class="text-xl font-semibold tracking-tight">Developer Platform</h1>
+      <span class="text-xs rounded-full bg-emerald-500/10 text-emerald-300 px-3 py-1">Golden Paths</span>
+    </div>
+  </header>
+
+  <main class="mx-auto max-w-4xl px-6 py-10">
+    <h2 class="text-2xl font-semibold">Create a new application</h2>
+    <p class="mt-2 text-slate-400">Pick a blueprint. We open a Pull Request with compliant manifests and an
+      ephemeral preview environment.</p>
+    {% if dry_run %}
+    <p class="mt-4 rounded-md bg-amber-500/10 text-amber-300 text-sm px-4 py-3">
+      Dry-run mode: <code>GITHUB_TOKEN</code> is not set, so no Pull Request will be opened.</p>
+    {% endif %}
+
+    <form class="mt-8 space-y-6" hx-post="/scaffold" hx-target="#result" hx-indicator="#spinner">
+      <fieldset>
+        <legend class="text-sm font-medium text-slate-300">Blueprint</legend>
+        <div class="mt-3 grid gap-3">
+          {% for b in blueprints %}
+          <label class="block cursor-pointer rounded-lg border border-slate-800 bg-slate-900 p-4 hover:border-indigo-500">
+            <input type="radio" name="blueprint" value="{{ b.id }}" class="mr-2" required {% if loop.first %}checked{% endif %}>
+            <span class="font-medium">{{ b.title }}</span>
+            <span class="mt-1 block text-sm text-slate-400">{{ b.description }}</span>
+          </label>
+          {% endfor %}
+        </div>
+      </fieldset>
+
+      <div class="grid gap-6 sm:grid-cols-2">
+        <label class="block text-sm font-medium text-slate-300">App name
+          <input name="name" required minlength="4" maxlength="32" pattern="[a-z][a-z0-9\-]{2,30}[a-z0-9]"
+                 placeholder="payments-api"
+                 class="mt-2 w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100">
+        </label>
+        <label class="block text-sm font-medium text-slate-300">Environment
+          <select name="environment" class="mt-2 w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100">
+            {% for e in environments %}<option value="{{ e }}">{{ e }}</option>{% endfor %}
+          </select>
+        </label>
+      </div>
+
+      <button type="submit" class="rounded-md bg-indigo-500 px-5 py-2.5 font-medium text-white hover:bg-indigo-400">
+        Scaffold &amp; open PR
+      </button>
+      <span id="spinner" class="htmx-indicator ml-3 text-sm text-slate-400">Working&hellip;</span>
+    </form>
+
+    <div id="result" class="mt-8" aria-live="polite"></div>
+  </main>
+</body>
+</html>
