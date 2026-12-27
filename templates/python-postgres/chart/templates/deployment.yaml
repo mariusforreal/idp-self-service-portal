@@ -37,6 +37,9 @@ spec:
               valueFrom:
                 secretKeyRef: {name: {{ include "db.secret" . }}, key: password}
             {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

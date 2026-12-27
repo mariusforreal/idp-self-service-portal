@@ -33,3 +33,9 @@ spec:
         - podSelector:
             matchLabels: {app.kubernetes.io/component: web}
       ports: [{port: 5432}]
+{{- range .Values.networkPolicy.allowFromPods }}
+    - from:   # extra allowed callers (for example cloudflared)
+        - podSelector:
+            matchLabels: {{- toYaml . | nindent 14 }}
+      ports: [{port: {{ $.Values.app.port }}}]
+{{- end }}

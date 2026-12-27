@@ -91,6 +91,38 @@ tests/      pytest suite
 Branch protection on `main`: require PR, require the **`gate`** status check, no force pushes.
 Settings > Actions > General: require approval for outside collaborators.
 
+## Public exposure (Cloudflare Tunnel) and enabling PR creation
+
+Previews are temporary. The permanent portal is `gitops/platform.yaml` (ArgoCD Applications
+`portal-prod` + `cloudflared`, namespace `idp-portal`). The tunnel is outbound-only, so no
+inbound port is opened on the VM. Do this **after the PR is merged to `main`**:
+
+1. **Cloudflare dashboard** (the zone for your domain must be on Cloudflare):
+   Zero Trust > Networks > Tunnels > Create a tunnel (Cloudflared) > name it `idp`.
+   Copy the connector **token**. Add a **Public hostname**:
+   `idp.romiandsons.com` -> Service `HTTP` -> `portal.idp-portal.svc.cluster.local:80`.
+   Cloudflare creates the DNS CNAME for you.
+2. **Protect it before anything else** (the portal has no login of its own):
+   Zero Trust > Access > Applications > Add > Self-hosted > `idp.romiandsons.com`,
+   with a policy that allows only your email (one-time PIN is fine).
+3. **Create the secrets** on the VM (silent prompts, nothing lands in shell history):
+   ```bash
+   kubectl create ns idp-portal --dry-run=client -o yaml | kubectl apply -f -
+   read -rsp "Cloudflare tunnel token: " CF; echo
+   kubectl -n idp-portal create secret generic cloudflared-token --from-literal=token="$CF" \
+     --dry-run=client -o yaml | kubectl apply -f -; unset CF
+   read -rsp "GitHub PAT (portal): " PAT; echo
+   kubectl -n idp-portal create secret generic portal-github --from-literal=token="$PAT" \
+     --dry-run=client -o yaml | kubectl apply -f -; unset PAT
+   ```
+   The portal PAT must be fine-grained, limited to this repo, with **Contents: write** and
+   **Pull requests: write**. Without `portal-github` the portal stays in dry-run mode.
+4. `kubectl apply -f gitops/platform.yaml`, then
+   `kubectl -n idp-portal rollout restart deploy/portal` after changing a secret.
+
+To ship a new portal version, change `image.tag` in `gitops/platform.yaml` to a SHA that CI
+built and scanned, and merge that PR.
+
 ## Policies
 
 | Policy | Blocks |

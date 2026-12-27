@@ -8,6 +8,9 @@ image:
   tag: "1.0.0"          # never :latest (enforced by Kyverno)
   pullPolicy: IfNotPresent
 imagePullSecrets: []     # e.g. [{name: ghcr-pull}] if the image is private
+extraEnv: []             # extra container env, e.g. a secretKeyRef (never put secrets inline)
+networkPolicy:
+  allowFromPods: []      # extra pod label sets allowed to reach the app port (e.g. a tunnel)
 resources:
   requests: {cpu: 50m, memory: 64Mi}
   limits: {cpu: 250m, memory: 128Mi}

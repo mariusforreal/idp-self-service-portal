@@ -1,0 +1,76 @@
+# Permanent (non-preview) deployment of the portal + Cloudflare Tunnel connector.
+# Apply AFTER this branch is merged to main (both Applications track main):
+#   kubectl apply -f gitops/platform.yaml
+# Secrets (created out-of-band, see README "Public exposure"):
+#   portal-github (key: token)     - PAT the portal uses to open PRs (optional: dry-run if absent)
+#   cloudflared-token (key: token) - Cloudflare tunnel token
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+spec:
+  description: Long-lived platform workloads
+  sourceRepos: ["https://github.com/mariusforreal/idp-self-service-portal.git"]
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: idp-portal}
+  clusterResourceWhitelist:
+    - {group: "", kind: Namespace}
+  namespaceResourceWhitelist:
+    - {group: "", kind: "*"}
+    - {group: apps, kind: "*"}
+    - {group: networking.k8s.io, kind: "*"}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: portal-prod
+  namespace: argocd
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/mariusforreal/idp-self-service-portal.git
+    targetRevision: main
+    path: templates/python-postgres/chart
+    helm:
+      valuesObject:
+        app: {name: portal, environment: prod, port: 8080}
+        image:
+          repository: ghcr.io/mariusforreal/idp-portal
+          # Immutable tag. Promote by PR: change this to a SHA built and scanned by CI.
+          tag: "716da75"
+        ingress: {enabled: false}      # reached only through the tunnel
+        postgres: {enabled: false}
+        networkPolicy:
+          allowFromPods:
+            - {app.kubernetes.io/name: cloudflared}
+        extraEnv:
+          - name: GITHUB_TOKEN
+            valueFrom:
+              secretKeyRef: {name: portal-github, key: token, optional: true}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: idp-portal
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [CreateNamespace=true]
+    managedNamespaceMetadata:
+      labels: {idp/managed: "true"}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cloudflared
+  namespace: argocd
+spec:
+  project: platform
+  source:
+    repoURL: https://github.com/mariusforreal/idp-self-service-portal.git
+    targetRevision: main
+    path: gitops/cloudflared
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: idp-portal
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [CreateNamespace=true]
