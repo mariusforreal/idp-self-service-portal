@@ -1,0 +1,56 @@
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-resource-limits
+  annotations:
+    policies.kyverno.io/title: Require CPU/memory requests and limits
+    policies.kyverno.io/severity: medium
+spec:
+  validationActions: [Deny]
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: {idp/managed: "true"}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  validations:
+    - expression: >-
+        (object.spec.containers +
+         (has(object.spec.initContainers) ? object.spec.initContainers : [])).all(c,
+          has(c.resources) &&
+          has(c.resources.limits) && 'cpu' in c.resources.limits && 'memory' in c.resources.limits &&
+          has(c.resources.requests) && 'cpu' in c.resources.requests && 'memory' in c.resources.requests)
+      message: "All containers must define CPU and memory requests and limits."
+---
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: disallow-latest-tag
+  annotations:
+    policies.kyverno.io/title: Disallow :latest and untagged images
+    policies.kyverno.io/severity: medium
+spec:
+  validationActions: [Deny]
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: {idp/managed: "true"}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+  variables:
+    - name: images
+      expression: >-
+        (object.spec.containers +
+         (has(object.spec.initContainers) ? object.spec.initContainers : [])).map(c, c.image)
+  validations:
+    - expression: >-
+        variables.images.all(i, i.contains('@sha256:') ||
+          (i.split('/')[size(i.split('/')) - 1].contains(':')))
+      message: "Images must carry an explicit tag or digest (untagged implies :latest)."
+    - expression: >-
+        variables.images.all(i, i.contains('@sha256:') || !i.endsWith(':latest'))
+      message: "The ':latest' image tag is not allowed."

@@ -1,0 +1,66 @@
+# Ephemeral PR previews: one namespace `pr-<number>` per open PR, pruned on close.
+# Requires Secret `github-token` (key: token) in ns argocd with repo read access.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: pr-previews
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - pullRequest:
+        github:
+          owner: mariusforreal
+          repo: idp-self-service-portal
+          tokenRef: {secretName: github-token, key: token}
+        requeueAfterSeconds: 60      # poll; every open PR gets a preview
+  template:
+    metadata:
+      name: "pr-{{.number}}"
+      labels: {idp/preview: "true"}
+    spec:
+      project: previews
+      source:
+        repoURL: https://github.com/mariusforreal/idp-self-service-portal.git
+        targetRevision: "{{.head_sha}}"
+        # Preview = the portal image built by CI for this PR's head commit,
+        # deployed with the hardened blueprint chart (tag: first 7 chars of SHA).
+        path: templates/python-postgres/chart
+        helm:
+          valuesObject:
+            app: {name: portal, environment: preview, port: 8080}
+            image:
+              repository: ghcr.io/mariusforreal/idp-portal
+              tag: "{{.head_short_sha_7}}"
+            ingress:
+              # nip.io needs dashes: dotted IPs after a label resolve to the wrong address.
+              host: "pr-{{.number}}.192-168-134-11.nip.io"
+            postgres: {enabled: false}
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "pr-{{.number}}"
+      syncPolicy:
+        automated: {prune: true, selfHeal: true}   # PR closed => app deleted => ns pruned
+        syncOptions:
+          - CreateNamespace=true
+          - PruneLast=true
+        managedNamespaceMetadata:
+          labels: {idp/managed: "true", idp/preview: "true"}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: previews
+  namespace: argocd
+spec:
+  description: Ephemeral PR preview environments
+  sourceRepos: ["https://github.com/mariusforreal/idp-self-service-portal.git"]
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: "pr-*"}
+  clusterResourceWhitelist:
+    - {group: "", kind: Namespace}
+  namespaceResourceWhitelist:
+    - {group: "", kind: "*"}
+    - {group: apps, kind: "*"}
+    - {group: networking.k8s.io, kind: "*"}

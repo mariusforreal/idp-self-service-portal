@@ -1,0 +1,214 @@
+name: devsecops-pipeline
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# Least privilege by default; jobs elevate only what they need.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/idp-portal
+  # Pinned scanner images (all publish linux/arm64).
+  GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+  CHECKOV_IMAGE: bridgecrew/checkov:3.4.16
+  ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:2.17.1
+  PREVIEW_DOMAIN: ${{ vars.PREVIEW_DOMAIN }}
+  PREVIEW_PORT: ${{ vars.PREVIEW_PORT }}
+
+jobs:
+  # SECURITY: this repo uses a self-hosted runner. Fork PRs are never run on it
+  # (every job below carries the same `if:` guard on the PR's head repo).
+  # ---------------------------------------------------------------- SAST/IaC
+  secret-scan:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks (full history)
+        run: |
+          docker run --rm -v "$PWD:/repo" \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            "$GITLEAKS_IMAGE" detect --source /repo --redact --exit-code 1 --no-banner
+
+  iac-scan:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Render Helm chart for scanning
+        run: |
+          mkdir -p rendered
+          helm template scan templates/python-postgres/chart \
+            --set app.name=scan --set postgres.secretName=scan-db > rendered/chart.yaml
+      - name: trivy config (Dockerfile, chart, policies, gitops)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -v trivy-cache:/root/.cache/trivy "$TRIVY_IMAGE" \
+            config /src --severity CRITICAL,HIGH --exit-code 1 --skip-dirs /src/.venv
+      - name: checkov (rendered Kubernetes + Dockerfile)
+        # Documented skips (see THREAT_MODEL.md "Accepted risks"):
+        #  CKV_K8S_21 namespace is injected by ArgoCD at deploy time, not in the chart
+        #  CKV_K8S_43 images are pinned by immutable tag; Kyverno blocks :latest/untagged
+        #  CKV_K8S_15 IfNotPresent is safe with immutable (SHA) tags
+        #  CKV_K8S_35 Secret env vars are used for DB password (no secrets in git)
+        #  CKV_K8S_40 upstream postgres image requires uid 70 (needs /etc/passwd entry)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" "$CHECKOV_IMAGE" \
+            -f /src/rendered/chart.yaml -f /src/Dockerfile --framework kubernetes,dockerfile \
+            --compact --quiet \
+            --skip-check CKV_K8S_21,CKV_K8S_43,CKV_K8S_15,CKV_K8S_35,CKV_K8S_40
+
+  test:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: pytest
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -q -r requirements-dev.txt
+          .venv/bin/python -m pytest -q
+
+  # ------------------------------------------------------- build + image scan
+  build-scan-push:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: [secret-scan, iac-scan, test]
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: meta
+        env:
+          # PR previews deploy the PR *head* commit, not the synthetic merge SHA.
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: echo "tag=${HEAD_SHA::7}" >> "$GITHUB_OUTPUT"
+      - name: Build image (local only, not pushed yet)
+        run: docker build -t "$IMAGE:${{ steps.meta.outputs.tag }}" .
+      - name: trivy image (fail on CRITICAL/HIGH)
+        run: |
+          docker save "$IMAGE:${{ steps.meta.outputs.tag }}" -o "$RUNNER_TEMP/image.tar"
+          docker run --rm -v "$RUNNER_TEMP/image.tar:/image.tar:ro" -v trivy-cache:/root/.cache/trivy \
+            "$TRIVY_IMAGE" image --input /image.tar --severity CRITICAL,HIGH \
+            --ignore-unfixed --exit-code 1
+          rm -f "$RUNNER_TEMP/image.tar"
+      - name: Push (only after the scan passed)
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE:${{ steps.meta.outputs.tag }}"
+          docker logout ghcr.io
+
+  # ------------------------------------------------- deploy + DAST (PR only)
+  preview-dast:
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: [build-scan-push]
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 25
+    env:
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Wait for ArgoCD to deploy pr-${{ github.event.pull_request.number }}
+        run: |
+          # The ApplicationSet (PR generator) creates Application pr-<n> within ~60s
+          # and deploys image tag = head SHA[:7], which build-scan-push just pushed.
+          for _ in $(seq 1 30); do
+            kubectl -n argocd get application "pr-$PR" >/dev/null 2>&1 && break
+            sleep 10
+          done
+          kubectl -n argocd get application "pr-$PR" >/dev/null
+          kubectl -n argocd annotate application "pr-$PR" argocd.argoproj.io/refresh=hard --overwrite
+          for _ in $(seq 1 30); do
+            kubectl -n "pr-$PR" get deployment/portal >/dev/null 2>&1 && break
+            sleep 5
+          done
+          kubectl -n "pr-$PR" wait --for=condition=Available deployment/portal --timeout=300s
+      - name: Smoke test preview
+        run: |
+          # Derive host/port from the cluster so no repo variables are required.
+          HOST="$(kubectl -n "pr-$PR" get ingress portal -o jsonpath='{.spec.rules[0].host}')"
+          PORT="${PREVIEW_PORT:-$(kubectl -n kube-system get svc traefik -o jsonpath='{.spec.ports[?(@.port==80)].nodePort}')}"
+          if [ -z "$HOST" ] || [ -z "$PORT" ]; then
+            echo "could not determine preview host/port (host='$HOST' port='$PORT')"; exit 1
+          fi
+          URL="http://${HOST}:${PORT}"
+          echo "Preview URL: $URL"
+          echo "PREVIEW_URL=$URL" >> "$GITHUB_ENV"
+          for _ in $(seq 1 20); do
+            curl -fsS "$URL/healthz" && exit 0
+            sleep 5
+          done
+          echo "preview not reachable at $URL"; exit 1
+      - name: OWASP ZAP baseline scan
+        run: |
+          mkdir -p zap && chmod 777 zap
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" "$ZAP_IMAGE" \
+            zap-baseline.py -t "$PREVIEW_URL" -r zap-report.html -J zap-report.json -I
+          # -I keeps ZAP warnings informational; fail the job on any HIGH alert.
+          python3 - <<'PY'
+          import json, sys
+          data = json.load(open("zap/zap-report.json"))
+          alerts = [a for s in data["site"] for a in s["alerts"]]
+          high = [a["name"] for a in alerts if int(a["riskcode"]) >= 3]
+          print(f"ZAP alerts: {len(alerts)}, high: {len(high)}")
+          if high:
+              print("HIGH:", ", ".join(high))
+              sys.exit(1)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: zap-report
+          path: zap/
+          retention-days: 14
+      - name: Diagnostics on failure
+        if: failure()
+        run: kubectl -n "pr-$PR" get pods,events 2>&1 | tail -40 || true
+
+  # --------------------------------------------------- merge gate (required)
+  # Make THIS job the single required status check in branch protection.
+  gate:
+    if: always()
+    needs: [secret-scan, iac-scan, test, build-scan-push, preview-dast]
+    runs-on: [self-hosted, linux]
+    steps:
+      - name: All required jobs must succeed (skipped is only OK on push events)
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          if [ "$EVENT" = "pull_request" ]; then
+            echo "$NEEDS" | jq -e 'all(.[]; .result=="success")' >/dev/null
+          else
+            echo "$NEEDS" | jq -e 'all(.[]; .result=="success" or .result=="skipped")' >/dev/null
+          fi
+

@@ -1,0 +1,6 @@
+@import "tailwindcss";
+@source "../templates";
+
+/* htmx indicator (htmx's own inline <style> is disabled to satisfy CSP) */
+.htmx-indicator { opacity: 0; transition: opacity 200ms ease-in; }
+.htmx-request .htmx-indicator, .htmx-request.htmx-indicator { opacity: 1; }
