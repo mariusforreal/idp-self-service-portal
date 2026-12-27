@@ -38,7 +38,7 @@ spec:
         image:
           repository: ghcr.io/mariusforreal/idp-portal
           # Immutable tag. Promote by PR: change this to a SHA built and scanned by CI.
-          tag: "716da75"
+          tag: "50864f5"
         ingress: {enabled: false}      # reached only through the tunnel
         postgres: {enabled: false}
         networkPolicy:
