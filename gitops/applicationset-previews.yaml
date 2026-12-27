@@ -18,23 +18,39 @@ spec:
   # Portal-scaffolded PRs (branch scaffold/<app>) deploy the generated app from
   # apps/<app> with its own CI-built image; every other PR deploys the portal itself.
   # Applied as a patch over the base template below (Go template, sprig functions).
+  # NOTE: Helm values are passed as a `values:` string. A strategic-merge patch cannot
+  # reach into `valuesObject` (opaque RawExtension), so both variants live here.
   templatePatch: |
     metadata:
       labels:
         idp/kind: {{ if hasPrefix "scaffold/" .branch }}app{{ else }}portal{{ end }}
-    {{- if hasPrefix "scaffold/" .branch }}
     spec:
       source:
+        {{- if hasPrefix "scaffold/" .branch }}
         path: apps/{{ trimPrefix "scaffold/" .branch }}
         helm:
-          valuesObject:
+          values: |
             app: {name: "{{ trimPrefix "scaffold/" .branch }}", environment: preview, port: 8080}
             image:
               repository: ghcr.io/mariusforreal/{{ trimPrefix "scaffold/" .branch }}
               tag: "{{ .head_short_sha_7 }}"
             imagePullSecrets: [{name: ghcr-pull}]   # created per preview by the pipeline
+            ingress:
+              host: "pr-{{ .number }}.192-168-134-11.nip.io"
             postgres: {enabled: false}
-    {{- end }}
+        {{- else }}
+        path: templates/python-postgres/chart
+        helm:
+          values: |
+            app: {name: portal, environment: preview, port: 8080}
+            image:
+              repository: ghcr.io/mariusforreal/idp-portal
+              tag: "{{ .head_short_sha_7 }}"
+            ingress:
+              # nip.io needs dashes: dotted IPs after a label resolve to the wrong address.
+              host: "pr-{{ .number }}.192-168-134-11.nip.io"
+            postgres: {enabled: false}
+        {{- end }}
   template:
     metadata:
       name: "pr-{{.number}}"
@@ -44,19 +60,8 @@ spec:
       source:
         repoURL: https://github.com/mariusforreal/idp-self-service-portal.git
         targetRevision: "{{.head_sha}}"
-        # Preview = the portal image built by CI for this PR's head commit,
-        # deployed with the hardened blueprint chart (tag: first 7 chars of SHA).
+        # Default path; path and Helm values are set per PR kind by templatePatch above.
         path: templates/python-postgres/chart
-        helm:
-          valuesObject:
-            app: {name: portal, environment: preview, port: 8080}
-            image:
-              repository: ghcr.io/mariusforreal/idp-portal
-              tag: "{{.head_short_sha_7}}"
-            ingress:
-              # nip.io needs dashes: dotted IPs after a label resolve to the wrong address.
-              host: "pr-{{.number}}.192-168-134-11.nip.io"
-            postgres: {enabled: false}
       destination:
         server: https://kubernetes.default.svc
         namespace: "pr-{{.number}}"
