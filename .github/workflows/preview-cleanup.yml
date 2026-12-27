@@ -18,7 +18,7 @@ jobs:
     # Never run fork-controlled events on the self-hosted runner.
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: [self-hosted, linux]
-    timeout-minutes: 10
+    timeout-minutes: 12
     env:
       PR: ${{ github.event.pull_request.number }}
     steps:
@@ -30,14 +30,28 @@ jobs:
             sleep 10
           done
           echo "Application pr-$PR still present; continuing with namespace cleanup anyway"
-      - name: Delete preview namespace (only if labelled as a preview)
+      - name: Delete preview namespace (only if labelled as a preview), verify it stays gone
         run: |
           NS="pr-$PR"
-          if ! kubectl get ns "$NS" >/dev/null 2>&1; then
-            echo "namespace $NS already gone"; exit 0
+          # ArgoCD can recreate the namespace while it finishes reconciling the closed
+          # PR's Application (pr-5 was left behind once). Delete, wait, then re-check
+          # several times; fail the job if the namespace keeps coming back.
+          for attempt in 1 2 3 4 5; do
+            if kubectl get ns "$NS" >/dev/null 2>&1; then
+              LABEL="$(kubectl get ns "$NS" -o jsonpath='{.metadata.labels.idp/preview}')"
+              if [ "$LABEL" != "true" ]; then
+                echo "refusing to delete $NS: missing label idp/preview=true"; exit 1
+              fi
+              echo "attempt $attempt: deleting $NS"
+              kubectl delete ns "$NS" --wait=true --timeout=120s
+              # Also remove an Application that reappeared, so it cannot recreate the ns.
+              kubectl -n argocd delete application "$NS" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+            else
+              echo "attempt $attempt: $NS not present"
+            fi
+            sleep 20
+          done
+          if kubectl get ns "$NS" >/dev/null 2>&1; then
+            echo "::error::namespace $NS still exists after cleanup"; exit 1
           fi
-          LABEL="$(kubectl get ns "$NS" -o jsonpath='{.metadata.labels.idp/preview}')"
-          if [ "$LABEL" != "true" ]; then
-            echo "refusing to delete $NS: missing label idp/preview=true"; exit 1
-          fi
-          kubectl delete ns "$NS" --wait=true --timeout=120s
+          echo "namespace $NS is gone and stayed gone"
