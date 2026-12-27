@@ -38,6 +38,19 @@ flowchart LR
 | Previews | ArgoCD `ApplicationSet` PR generator in `gitops/` |
 | CI/CD | `.github/workflows/devsecops-pipeline.yml` on `[self-hosted, linux]` |
 
+## What the portal generates
+
+Submitting the form opens a PR (branch `scaffold/<app>`) containing `apps/<app>/`:
+
+- `src/`: a starter FastAPI service, a hardened non-root `Dockerfile`, and pytest tests
+- Helm chart files (`Chart.yaml`, `values.yaml`, `templates/`) that satisfy the Kyverno policies
+
+On that PR the pipeline detects the app and: runs the app's tests, scans its rendered manifests and
+Dockerfile (Trivy config + Checkov), **builds `ghcr.io/<owner>/<app>:<sha7>`**, fails on
+CRITICAL/HIGH CVEs (Trivy), pushes, then ArgoCD deploys it to `pr-<n>` and ZAP scans the live URL.
+Previews pull the image with a short-lived secret the pipeline creates from the workflow token.
+Other PRs build and preview the portal itself. Previews run without Postgres.
+
 ## Repository layout
 
 ```

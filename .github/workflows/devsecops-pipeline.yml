@@ -15,7 +15,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/idp-portal
   # Pinned scanner images (all publish linux/arm64).
   GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1
   TRIVY_IMAGE: aquasec/trivy:0.77.0
@@ -27,6 +26,34 @@ env:
 jobs:
   # SECURITY: this repo uses a self-hosted runner. Fork PRs are never run on it
   # (every job below carries the same `if:` guard on the PR's head repo).
+  # ------------------------------------------------------------ app detection
+  # Portal-scaffolded PRs use the branch `scaffold/<app>`; those build the app's own
+  # image from apps/<app>/src. Every other PR/push builds the portal image.
+  detect:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.d.outputs.app }}
+    steps:
+      - id: d
+        env:
+          # Branch names are attacker-influenced: pass via env and validate strictly.
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          APP=""
+          case "$HEAD_REF" in
+            scaffold/*)
+              CAND="${HEAD_REF#scaffold/}"
+              if printf '%s' "$CAND" | grep -Eq '^[a-z][a-z0-9-]{2,30}[a-z0-9]$'; then
+                APP="$CAND"
+              else
+                echo "invalid scaffold app name in branch '$HEAD_REF'"; exit 1
+              fi ;;
+          esac
+          echo "app=$APP" >> "$GITHUB_OUTPUT"
+          echo "detected app: '${APP:-<portal>}'"
+
   # ---------------------------------------------------------------- SAST/IaC
   secret-scan:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
@@ -45,6 +72,7 @@ jobs:
 
   iac-scan:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: [detect]
     runs-on: [self-hosted, linux]
     timeout-minutes: 15
     steps:
@@ -67,14 +95,22 @@ jobs:
         #  CKV_K8S_15 IfNotPresent is safe with immutable (SHA) tags
         #  CKV_K8S_35 Secret env vars are used for DB password (no secrets in git)
         #  CKV_K8S_40 upstream postgres image requires uid 70 (needs /etc/passwd entry)
+        env:
+          APP: ${{ needs.detect.outputs.app }}
         run: |
-          docker run --rm -v "$PWD:/src:ro" "$CHECKOV_IMAGE" \
-            -f /src/rendered/chart.yaml -f /src/Dockerfile --framework kubernetes,dockerfile \
-            --compact --quiet \
+          ARGS=(-f /src/rendered/chart.yaml -f /src/Dockerfile)
+          if [ -n "$APP" ]; then
+            # Also scan the scaffolded app's rendered manifests and its Dockerfile.
+            helm template "$APP" "apps/$APP" --set postgres.secretName="$APP-db" > rendered/app.yaml
+            ARGS+=(-f /src/rendered/app.yaml -f "/src/apps/$APP/src/Dockerfile")
+          fi
+          docker run --rm -v "$PWD:/src:ro" "$CHECKOV_IMAGE" "${ARGS[@]}" \
+            --framework kubernetes,dockerfile --compact --quiet \
             --skip-check CKV_K8S_21,CKV_K8S_43,CKV_K8S_15,CKV_K8S_35,CKV_K8S_40
 
   test:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: [detect]
     runs-on: [self-hosted, linux]
     timeout-minutes: 10
     steps:
@@ -86,11 +122,20 @@ jobs:
           python3 -m venv .venv
           .venv/bin/pip install -q -r requirements-dev.txt
           .venv/bin/python -m pytest -q
+      - name: pytest (scaffolded app)
+        if: ${{ needs.detect.outputs.app != '' }}
+        env:
+          APP: ${{ needs.detect.outputs.app }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv-app"
+          "$RUNNER_TEMP/venv-app/bin/pip" install -q -r "apps/$APP/src/requirements-dev.txt"
+          cd "apps/$APP/src"
+          "$RUNNER_TEMP/venv-app/bin/python" -m pytest -q -p no:cacheprovider
 
   # ------------------------------------------------------- build + image scan
   build-scan-push:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    needs: [secret-scan, iac-scan, test]
+    needs: [detect, secret-scan, iac-scan, test]
     runs-on: [self-hosted, linux]
     timeout-minutes: 30
     permissions:
@@ -98,6 +143,9 @@ jobs:
       packages: write
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
+      image: ${{ steps.meta.outputs.image }}
+    env:
+      APP: ${{ needs.detect.outputs.app }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,12 +154,38 @@ jobs:
         env:
           # PR previews deploy the PR *head* commit, not the synthetic merge SHA.
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: echo "tag=${HEAD_SHA::7}" >> "$GITHUB_OUTPUT"
-      - name: Build image (local only, not pushed yet)
-        run: docker build -t "$IMAGE:${{ steps.meta.outputs.tag }}" .
-      - name: trivy image (fail on CRITICAL/HIGH)
+          OWNER: ${{ github.repository_owner }}
         run: |
-          docker save "$IMAGE:${{ steps.meta.outputs.tag }}" -o "$RUNNER_TEMP/image.tar"
+          OWNER_LC="${OWNER,,}"   # GHCR repository paths must be lowercase
+          if [ -n "$APP" ]; then
+            IMAGE="ghcr.io/$OWNER_LC/$APP"; CONTEXT="apps/$APP/src"
+          else
+            IMAGE="ghcr.io/$OWNER_LC/idp-portal"; CONTEXT="."
+          fi
+          {
+            echo "tag=${HEAD_SHA::7}"
+            echo "image=$IMAGE"
+            echo "context=$CONTEXT"
+            echo "sha=$HEAD_SHA"
+          } >> "$GITHUB_OUTPUT"
+          echo "building $IMAGE:${HEAD_SHA::7} from $CONTEXT"
+      - name: Build image (local only, not pushed yet)
+        env:
+          REF: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+          CONTEXT: ${{ steps.meta.outputs.context }}
+          SHA: ${{ steps.meta.outputs.sha }}
+        run: |
+          # The source label links the GHCR package to this repo so the workflow's
+          # GITHUB_TOKEN can read it later (preview pull secret).
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$SHA" \
+            -t "$REF" "$CONTEXT"
+      - name: trivy image (fail on CRITICAL/HIGH)
+        env:
+          REF: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+        run: |
+          docker save "$REF" -o "$RUNNER_TEMP/image.tar"
           docker run --rm -v "$RUNNER_TEMP/image.tar:/image.tar:ro" -v trivy-cache:/root/.cache/trivy \
             "$TRIVY_IMAGE" image --input /image.tar --severity CRITICAL,HIGH \
             --ignore-unfixed --exit-code 1
@@ -119,27 +193,33 @@ jobs:
       - name: Push (only after the scan passed)
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
         run: |
-          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push "$IMAGE:${{ steps.meta.outputs.tag }}"
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$REF"
           docker logout ghcr.io
 
   # ------------------------------------------------- deploy + DAST (PR only)
   preview-dast:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
-    needs: [build-scan-push]
+    needs: [detect, build-scan-push]
     runs-on: [self-hosted, linux]
     timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: read   # lets GITHUB_TOKEN back the short-lived preview pull secret
     env:
       PR: ${{ github.event.pull_request.number }}
+      APP: ${{ needs.detect.outputs.app }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Wait for ArgoCD to deploy pr-${{ github.event.pull_request.number }}
+      - name: Wait for ArgoCD to create pr-${{ github.event.pull_request.number }}
         run: |
-          # The ApplicationSet (PR generator) creates Application pr-<n> within ~60s
-          # and deploys image tag = head SHA[:7], which build-scan-push just pushed.
+          # The ApplicationSet (PR generator) creates Application pr-<n> within ~60s.
+          # Portal PRs deploy deployment/portal; scaffold PRs deploy deployment/<app>.
+          echo "DEPLOY=${APP:-portal}" >> "$GITHUB_ENV"
           for _ in $(seq 1 30); do
             kubectl -n argocd get application "pr-$PR" >/dev/null 2>&1 && break
             sleep 10
@@ -147,14 +227,35 @@ jobs:
           kubectl -n argocd get application "pr-$PR" >/dev/null
           kubectl -n argocd annotate application "pr-$PR" argocd.argoproj.io/refresh=hard --overwrite
           for _ in $(seq 1 30); do
-            kubectl -n "pr-$PR" get deployment/portal >/dev/null 2>&1 && break
+            kubectl get ns "pr-$PR" >/dev/null 2>&1 && break
             sleep 5
           done
-          kubectl -n "pr-$PR" wait --for=condition=Available deployment/portal --timeout=300s
+      - name: Create image pull secret (app previews only)
+        if: ${{ needs.detect.outputs.app != '' }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Short-lived: GITHUB_TOKEN expires when this job ends. Fine for a preview.
+          kubectl -n "pr-$PR" create secret docker-registry ghcr-pull \
+            --docker-server=ghcr.io --docker-username="$GITHUB_ACTOR" \
+            --docker-password="$GHCR_TOKEN" --dry-run=client -o yaml \
+            | kubectl apply -f - >/dev/null
+          echo "pull secret ghcr-pull created in pr-$PR"
+          # Pods that started before the secret existed sit in ImagePullBackOff;
+          # delete them so the ReplicaSet recreates them with the secret now present.
+          sleep 5
+          kubectl -n "pr-$PR" delete pods --field-selector=status.phase=Pending --ignore-not-found
+      - name: Wait for the preview deployment
+        run: |
+          for _ in $(seq 1 30); do
+            kubectl -n "pr-$PR" get "deployment/$DEPLOY" >/dev/null 2>&1 && break
+            sleep 5
+          done
+          kubectl -n "pr-$PR" wait --for=condition=Available "deployment/$DEPLOY" --timeout=300s
       - name: Smoke test preview
         run: |
           # Derive host/port from the cluster so no repo variables are required.
-          HOST="$(kubectl -n "pr-$PR" get ingress portal -o jsonpath='{.spec.rules[0].host}')"
+          HOST="$(kubectl -n "pr-$PR" get ingress "$DEPLOY" -o jsonpath='{.spec.rules[0].host}')"
           PORT="${PREVIEW_PORT:-$(kubectl -n kube-system get svc traefik -o jsonpath='{.spec.ports[?(@.port==80)].nodePort}')}"
           if [ -z "$HOST" ] || [ -z "$PORT" ]; then
             echo "could not determine preview host/port (host='$HOST' port='$PORT')"; exit 1
@@ -197,7 +298,7 @@ jobs:
   # Make THIS job the single required status check in branch protection.
   gate:
     if: always()
-    needs: [secret-scan, iac-scan, test, build-scan-push, preview-dast]
+    needs: [detect, secret-scan, iac-scan, test, build-scan-push, preview-dast]
     runs-on: [self-hosted, linux]
     steps:
       - name: All required jobs must succeed (skipped is only OK on push events)
