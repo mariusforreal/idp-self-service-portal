@@ -9,6 +9,13 @@
   <p class="font-medium">Pull Request #{{ pr.number }} opened</p>
   <p class="mt-1 text-sm"><a class="underline" href="{{ pr.url }}" rel="noopener noreferrer" target="_blank">{{ pr.url }}</a></p>
   <p class="mt-1 text-sm text-emerald-200/80">Preview namespace: <code>pr-{{ pr.number }}</code></p>
+  <div class="mt-3 rounded-md bg-emerald-950/40 p-3 text-sm space-y-1">
+    <p class="font-medium">What happens next</p>
+    <p>1. Pipeline: <a class="underline" href="{{ checks_url }}" rel="noopener noreferrer" target="_blank">watch the checks</a> (tests, scans, image build, Trivy gate, ZAP). A bot comments on the PR with results.</p>
+    <p>2. Image: <code>{{ image }}:&lt;commit&gt;</code> is built and pushed only if the scan passes.</p>
+    <p>3. Preview (on the VM network, after the checks deploy it): <code>{{ preview_url }}</code></p>
+    <p>4. Merge when the <code>gate</code> check is green. Closing the PR removes the preview.</p>
+  </div>
   {% else %}
   <p class="font-medium">Dry run: {{ files|length }} files rendered for <code>{{ name }}</code> ({{ environment }})</p>
   {% endif %}

@@ -71,7 +71,13 @@ async def create_scaffold(
         if settings.dry_run:
             ctx["dry_run"] = True
         else:
-            ctx["pr"] = open_pull_request(settings, name, environment, blueprint, files)
+            pr = open_pull_request(settings, name, environment, blueprint, files)
+            ctx["pr"] = pr
+            ctx["checks_url"] = f"{pr.url}/checks"
+            ctx["preview_url"] = (
+                f"http://pr-{pr.number}.{settings.preview_domain}:{settings.preview_port}"
+            )
+            ctx["image"] = f"ghcr.io/{settings.gitops_repo.split('/')[0].lower()}/{name}"
         status = 200
     except (ValidationError, PullRequestError) as exc:
         ctx["error"] = str(exc)

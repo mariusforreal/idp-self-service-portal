@@ -79,6 +79,25 @@ def test_scaffold_endpoint_dry_run():
     assert "Dry run" in r.text and "apps/orders-svc/values.yaml" in r.text
 
 
+def test_result_page_shows_verification_links(monkeypatch):
+    """With a token the result page links to the checks, preview URL and image."""
+    from app.services.github_pr import PullRequestResult
+
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    monkeypatch.setattr(
+        "app.main.open_pull_request",
+        lambda *a, **k: PullRequestResult(
+            number=42, url="https://github.com/o/r/pull/42", branch="scaffold/shop-api"
+        ),
+    )
+    r = client.post("/scaffold", data={"name": "shop-api", "environment": "dev",
+                                       "blueprint": "python-postgres"})
+    assert r.status_code == 200
+    assert "https://github.com/o/r/pull/42/checks" in r.text
+    assert "pr-42.192-168-134-11.nip.io:31886" in r.text
+    assert "ghcr.io/mariusforreal/shop-api" in r.text
+
+
 def test_scaffold_endpoint_rejects_bad_input_and_escapes():
     r = client.post("/scaffold", data={"name": "<script>x</script>", "environment": "dev",
                                        "blueprint": "python-postgres"})
