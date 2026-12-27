@@ -1,0 +1,43 @@
+name: preview-cleanup
+
+# ArgoCD prunes the Application and its workloads when a PR closes, but it does
+# not delete namespaces created via CreateNamespace=true. This removes the
+# leftover pr-<number> namespace so previews do not accumulate on the single node.
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: preview-cleanup-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  delete-namespace:
+    # Never run fork-controlled events on the self-hosted runner.
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 10
+    env:
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Wait for ArgoCD to remove Application pr-${{ github.event.pull_request.number }}
+        run: |
+          # The PR generator polls every 60s; wait up to ~4 minutes for the prune.
+          for _ in $(seq 1 24); do
+            kubectl -n argocd get application "pr-$PR" >/dev/null 2>&1 || exit 0
+            sleep 10
+          done
+          echo "Application pr-$PR still present; continuing with namespace cleanup anyway"
+      - name: Delete preview namespace (only if labelled as a preview)
+        run: |
+          NS="pr-$PR"
+          if ! kubectl get ns "$NS" >/dev/null 2>&1; then
+            echo "namespace $NS already gone"; exit 0
+          fi
+          LABEL="$(kubectl get ns "$NS" -o jsonpath='{.metadata.labels.idp/preview}')"
+          if [ "$LABEL" != "true" ]; then
+            echo "refusing to delete $NS: missing label idp/preview=true"; exit 1
+          fi
+          kubectl delete ns "$NS" --wait=true --timeout=120s
