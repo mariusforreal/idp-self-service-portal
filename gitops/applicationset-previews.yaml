@@ -34,7 +34,8 @@ spec:
               repository: ghcr.io/mariusforreal/idp-portal
               tag: "{{.head_short_sha_7}}"
             ingress:
-              host: "pr-{{.number}}.192.168.134.11.nip.io"
+              # nip.io needs dashes: dotted IPs after a label resolve to the wrong address.
+              host: "pr-{{.number}}.192-168-134-11.nip.io"
             postgres: {enabled: false}
       destination:
         server: https://kubernetes.default.svc

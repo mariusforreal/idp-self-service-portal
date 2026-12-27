@@ -64,7 +64,10 @@ tests/      pytest suite
    ```
 3. **Give ArgoCD read access to PRs**, then apply the previews:
    ```bash
-   kubectl -n argocd create secret generic github-token --from-literal=token=<fine-grained PAT>
+   read -rsp "GitHub PAT: " PAT; echo
+   kubectl -n argocd create secret generic github-token --from-literal=token="$PAT" \
+     --dry-run=client -o yaml | kubectl apply -f -
+   unset PAT
    kubectl apply -f gitops/applicationset-previews.yaml
    ```
 4. **Make the image pullable.** After the first pipeline run, set the GHCR package
@@ -79,8 +82,8 @@ tests/      pytest suite
 
 | Kind | Name | Value / purpose |
 |---|---|---|
-| Variable | `PREVIEW_DOMAIN` | `<VM-IP>.nip.io`, for example `192.168.134.11.nip.io` |
-| Variable | `PREVIEW_PORT` | Traefik NodePort for 80, from `kubectl -n kube-system get svc traefik` (here `31886`) |
+| Variable (optional) | `PREVIEW_DOMAIN` | IP with **dashes**, for example `192-168-134-11.nip.io` (dots break nip.io resolution) |
+| Variable (optional) | `PREVIEW_PORT` | Overrides the Traefik NodePort; the pipeline otherwise reads it from the cluster (here `31886`) |
 | Secret (portal runtime) | `GITHUB_TOKEN` env var | Fine-grained PAT: Contents + Pull requests write on this repo only |
 | Secret (cluster) | `github-token` in ns `argocd` | Fine-grained PAT, Pull requests read |
 | Built-in | `GITHUB_TOKEN` | Used by the workflow to push to GHCR (`packages: write`) |

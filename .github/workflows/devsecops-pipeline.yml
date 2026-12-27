@@ -153,7 +153,14 @@ jobs:
           kubectl -n "pr-$PR" wait --for=condition=Available deployment/portal --timeout=300s
       - name: Smoke test preview
         run: |
-          URL="http://pr-${PR}.${PREVIEW_DOMAIN}:${PREVIEW_PORT}"
+          # Derive host/port from the cluster so no repo variables are required.
+          HOST="$(kubectl -n "pr-$PR" get ingress portal -o jsonpath='{.spec.rules[0].host}')"
+          PORT="${PREVIEW_PORT:-$(kubectl -n kube-system get svc traefik -o jsonpath='{.spec.ports[?(@.port==80)].nodePort}')}"
+          if [ -z "$HOST" ] || [ -z "$PORT" ]; then
+            echo "could not determine preview host/port (host='$HOST' port='$PORT')"; exit 1
+          fi
+          URL="http://${HOST}:${PORT}"
+          echo "Preview URL: $URL"
           echo "PREVIEW_URL=$URL" >> "$GITHUB_ENV"
           for _ in $(seq 1 20); do
             curl -fsS "$URL/healthz" && exit 0
