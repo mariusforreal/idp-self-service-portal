@@ -29,6 +29,16 @@ cluster access), the cluster, and the integrity of what gets merged and deployed
 | **D**enial of service | Resource exhaustion on a single 8 GB node; PR spam creates many previews | Kyverno requires limits; small defaults; workflow `concurrency` cancels superseded runs; ZAP and builds have timeouts | No per-user quota on previews |
 | **E**levation of privilege | Fork PR runs code on the runner; root or privileged pod; container escape | Fork PRs skipped by `if:` on every job; `permissions: contents: read`; non-root, read-only rootfs, dropped caps, seccomp RuntimeDefault, no SA token; AppProject limits previews to `pr-*` namespaces | The runner user is in the `docker` group, which is root-equivalent on the host |
 
+## Controls added after the first version
+
+| Surface | Control |
+|---|---|
+| A1 Portal exposure | Cloudflare Tunnel (outbound only) behind Cloudflare Access; unauthenticated requests get a 302 to the login page |
+| A4 Runner availability | Per-step timeouts, labelled scanner containers removed on every run, runs cancelled when a PR closes, fail-fast scaffold layout check |
+| A7 Platform drift | ArgoCD app of apps applies `gitops/` from `main`; the `gitops-system` project is limited to Argo CD kinds in the `argocd` namespace |
+| Admin bypass | `enforce_admins` is on, so the `gate` requirement and PR rule apply to the repo owner too |
+| Release path | The release bot only edits `image.tag` in `gitops/platform.yaml` and only runs for portal-image changes (loop guard); its PAT lives in a repository secret |
+
 ## Accepted risks
 
 - **Runner trust.** Anyone who can push a branch to this repo can run code on the VM.
@@ -39,6 +49,11 @@ cluster access), the cluster, and the integrity of what gets merged and deployed
 - **HTTP only** for previews; no TLS on the NodePort.
 - **ZAP baseline** is passive and fails only on HIGH alerts; it does not replace a full active scan.
 - **Single node:** no HA, no network-level isolation beyond NetworkPolicy.
+- **Public repository with a self-hosted runner.** Fork PRs are skipped by `if:` guards, but a
+  mistake in a workflow guard would expose the VM. Making the repository private is recommended.
+- **Long-lived PATs** (ArgoCD, portal, release bot) expire and must be rotated; a leaked token
+  grants write access to this repository only, because each is fine-grained and repo-scoped.
+- **Preview pull secret** is created from the workflow token and is short-lived (expires with the job).
 
 ## Recommended hardening (not yet implemented)
 

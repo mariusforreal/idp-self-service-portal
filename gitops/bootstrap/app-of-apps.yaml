@@ -1,0 +1,54 @@
+# App of apps: the ONE manifest you apply by hand. After that, ArgoCD watches
+# `gitops/` on main and applies/prunes the platform manifests itself:
+#   kubectl apply -f gitops/bootstrap/app-of-apps.yaml
+#
+# Managed (non-recursive include): gitops/applicationset-previews.yaml, gitops/platform.yaml
+# Not managed here: gitops/cloudflared/ (owned by the `cloudflared` Application) and this file.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: gitops-system
+  namespace: argocd
+spec:
+  description: Platform control-plane objects (Applications, ApplicationSets, AppProjects)
+  sourceRepos: ["https://github.com/mariusforreal/idp-self-service-portal.git"]
+  destinations:
+    - {server: https://kubernetes.default.svc, namespace: argocd}
+  # Namespaced Argo CD kinds only; no cluster-scoped resources can be created from here.
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - {group: argoproj.io, kind: Application}
+    - {group: argoproj.io, kind: ApplicationSet}
+    - {group: argoproj.io, kind: AppProject}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-gitops
+  namespace: argocd
+spec:
+  project: gitops-system
+  source:
+    repoURL: https://github.com/mariusforreal/idp-self-service-portal.git
+    targetRevision: main
+    path: gitops
+    directory:
+      recurse: false
+      include: "{applicationset-previews.yaml,platform.yaml}"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [ServerSideApply=true]
+  # Argo CD and its controllers add defaulted fields to these kinds; ignore that noise.
+  ignoreDifferences:
+    - group: argoproj.io
+      kind: Application
+      jqPathExpressions:
+        - .spec.syncPolicy.retry
+        - .status
+    - group: argoproj.io
+      kind: ApplicationSet
+      jqPathExpressions:
+        - .status
