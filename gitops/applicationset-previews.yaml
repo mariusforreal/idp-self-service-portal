@@ -14,8 +14,7 @@ spec:
           owner: mariusforreal
           repo: idp-self-service-portal
           tokenRef: {secretName: github-token, key: token}
-          labels: [preview]          # only PRs labelled "preview"
-        requeueAfterSeconds: 60
+        requeueAfterSeconds: 60      # poll; every open PR gets a preview
   template:
     metadata:
       name: "pr-{{.number}}"
@@ -25,13 +24,18 @@ spec:
       source:
         repoURL: https://github.com/mariusforreal/idp-self-service-portal.git
         targetRevision: "{{.head_sha}}"
-        path: apps/{{ .branch | trimPrefix "scaffold/" }}
+        # Preview = the portal image built by CI for this PR's head commit,
+        # deployed with the hardened blueprint chart (tag: first 7 chars of SHA).
+        path: templates/python-postgres/chart
         helm:
           valuesObject:
+            app: {name: portal, environment: preview, port: 8080}
+            image:
+              repository: ghcr.io/mariusforreal/idp-portal
+              tag: "{{.head_short_sha_7}}"
             ingress:
               host: "pr-{{.number}}.192.168.134.11.nip.io"
-            postgres:
-              secretName: preview-db
+            postgres: {enabled: false}
       destination:
         server: https://kubernetes.default.svc
         namespace: "pr-{{.number}}"
